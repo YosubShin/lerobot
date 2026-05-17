@@ -1,0 +1,507 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black,
+}
+
+\lstdefinestyle{code}{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape,
+  stringstyle=\color{red!50!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=6pt,
+  showstringspaces=false,
+}
+\lstset{style=code,language=Python}
+
+\title{\textbf{Bilateral Teleoperation with Haptic Feedback\\
+for the SO-101 Low-Cost Robotic Arm}}
+\author{Yosub Shin}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Standard teleoperation of low-cost robotic arms is unilateral: the operator moves
+a leader arm whose joint positions are streamed to a follower, but the operator
+has no proprioceptive sense of what the follower encounters. We describe a
+bilateral teleoperation system for the SO-101 (HuggingFace LeRobot) in which the
+leader's motors are actively driven so the operator (a)~feels resistance when
+the follower stalls on contact, (b)~receives motor assistance during free-air
+manipulation, and (c)~experiences gravity hold when hands are off. The
+implementation targets the unfavorable case of Feetech STS3215 servos, which
+provide no current/torque control mode and only sign-magnitude current
+telemetry. We solve this by a three-regime, current-gated controller with
+multiple position-loop gains, Schmitt-trigger hysteresis on the detection
+signal, geometric-decay velocity feedforward, and per-joint tuning. The result is a working bilateral teleop loop running
+at 60\,Hz, tuned per-joint, that delivers identifiable haptic walls
+during contact and approximately gravity-free feel during free motion. The
+entire system is added incrementally to the existing LeRobot codebase as a new
+CLI and a single teleoperator subclass, requiring no hardware modifications.
+\end{abstract}
+
+\section{Project Topic}
+\label{sec:topic}
+
+\subsection{Motivation}
+
+Teleoperation is the dominant interaction modality for collecting training
+trajectories on low-cost robotic manipulators in the LeRobot
+ecosystem~\cite{lerobot}. The standard workflow uses two physically identical
+arms: a \emph{leader} arm with motor torque disabled, which the operator moves
+by hand, and a \emph{follower} arm that mirrors the leader's joint positions
+under standard position control. Because the leader is passive, the operator
+has no proprioceptive feedback from the follower---if the follower's gripper
+clamps on an object or its elbow strikes a fixture, the leader continues to
+move freely in the operator's hand and the operator is unaware of contact until
+they look at the workspace. The operator works \emph{blind to forces.}
+
+\emph{Bilateral} teleoperation closes this loop by feeding follower state back
+through the leader. In its most ambitious form (4-channel
+bilateral~\cite{biact,bilat}), both arms exchange position and force data and
+behave as if mechanically coupled by a virtual spring. Such systems demand
+either true torque-controllable actuators or rich sensor suites (force/torque
+sensors, encoders, current sensors); they are out of reach for the SO-101's
+Feetech STS3215 servos, which have only sign-magnitude current telemetry and no
+torque-mode control.
+
+This project builds the most useful subset of bilateral functionality that the
+SO-101 hardware permits, and frames the design around three independent but
+complementary behaviors:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Haptic feedback.} When the follower stalls (contacts an
+  obstacle, exceeds its torque envelope, or hits a soft limit), the leader's
+  motor engages and pulls the operator's hand back toward the follower's actual
+  position. The operator \emph{feels} the contact.
+
+  \item \textbf{Motor assist.} During free-air motion, the leader's motor
+  anticipates the operator's velocity and pre-positions ahead of the user's
+  hand, reducing perceived inertia and friction.
+
+  \item \textbf{Gravity hold.} When the operator releases the leader, the
+  leader's motor actively maintains the latched pose against gravity, instead
+  of going limp.
+\end{enumerate}
+
+\section{Background}
+\label{sec:background}
+
+\subsection{Hardware Constraints}
+
+The SO-101 leader and follower each use six STS3215 Feetech servos~\cite{sts3215}.
+Three constraints shape the design:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{No torque control mode.} The STS3215 supports position-,
+  velocity-, and PWM-control modes, but cannot accept torque commands
+  directly. Higher-end servos with a true current-regulating control mode
+  (HLS3625, Dynamixel X-series) can render arbitrary forces; on the STS3215,
+  any ``force'' the operator feels has to come out of position-loop side
+  effects (motor torque $= P \cdot$ position error). The wall feels like a
+  spring, not a force, and that is a fundamental ceiling.
+  \item \textbf{Separate \texttt{Torque\_Enable} register} that controls only
+  whether the motor's output stage is energized. Despite the name, this is
+  \emph{not} the same as a torque control mode---it's just an on/off switch.
+  Importantly, \verb|Torque_Enable| $=1$ with the PID gains all at zero still
+  produces velocity-proportional electromagnetic damping (back-EMF, the voltage
+  a motor generates when rotated like a generator, dissipates through the
+  energized output stage). Truly free motion requires \verb|Torque_Enable| $=0$;
+  we exploit this for passive joints (Section~\ref{sec:passive}).
+  \item \textbf{Tunable position-loop PID gains and a readable motor-current
+  register.} These are our primary control levers ($P$, $D$) and our primary
+  user-effort sensing signal (\verb|Present_Current|).
+\end{itemize}
+
+\noindent Mechanically, the SO-101 leader is designed for back-drivability via
+low gear ratios that vary across joints (shoulders use the highest reductions;
+the wrist-roll is direct-drive). This non-uniformity forces per-joint tuning
+of any controller that uses motor torque (Section~\ref{sec:perjoint}).
+
+\section{Implementation}
+\label{sec:impl}
+
+\subsection{Code Structure}
+
+The system is added as a new \verb|lerobot-bilateral-teleoperate| CLI script
+and a haptic-mode extension to the existing \verb|SOLeader| teleoperator
+class, with a side-channel \verb|get_present_currents()| method added to
+\verb|SOFollower| so the dataset/recording observation schema is unaffected.
+A separate \verb|lerobot-diagnose-leader-hold| script tests hardware capability
+independently of the bilateral algorithm.
+
+\subsection{Control Architecture}
+\label{sec:arch}
+
+The leader operates in POSITION mode. For active joints (the two
+gravity-loaded ones, see Table~\ref{tab:final}) we keep \verb|Torque_Enable| =
+1 throughout and modulate \verb|P_Coefficient| and \verb|Goal_Position| every
+tick. For passive joints (the other four) we toggle \verb|Torque_Enable|
+between 0 and 1 based on $\alpha$ (Section~\ref{sec:passive}). Two binary
+flags decide the \emph{regime} per joint (with PUSH coupled across joints as
+discussed in Section~\ref{sec:perjoint-detection}):
+
+\begin{itemize}[leftmargin=*]
+  \item $\alpha$ (haptic engagement, $\in [0,1]$): computed from the
+  \emph{follower's} \verb|Present_Current| via a linear ramp between configurable
+  floor and ceiling.
+  \item PUSH (user-pushing detection, binary): computed from the
+  \emph{leader's} \verb|Present_Current| against a configurable threshold.
+\end{itemize}
+
+\noindent The regime selection is given by:
+
+\begin{equation}
+\text{regime} =
+\begin{cases}
+\text{Engaged} & \text{if } \alpha \geq \alpha_{\text{cut}} \\
+\text{Kinetic} & \text{else if PUSH} \\
+\text{Idle} & \text{otherwise}
+\end{cases}
+\label{eq:regime}
+\end{equation}
+
+\noindent and each regime sets $P$ and \verb|Goal_Position| differently:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{Regime} & \textbf{P\_Coefficient} & \textbf{Goal\_Position} \\
+\midrule
+Engaged (wall) & $P_{\text{static}}$ & $(1-\alpha) \cdot \text{base} + \alpha \cdot p_{\text{follower}}$ \\
+Kinetic (assist) & $P_{\text{kinetic}}$ & $p_{\text{leader}} + L \cdot dt \cdot v$ \\
+Idle (hold) & $P_{\text{idle}}$ & latched hold pose \\
+\bottomrule
+\end{tabular}
+\caption{Per-regime control outputs. $L$ is the lookahead, $v$ is the
+estimated leader-joint velocity, $dt$ is the measured loop period.}
+\label{tab:regimes}
+\end{table}
+
+\noindent $P_{\text{static}}$, $P_{\text{idle}}$, and $P_{\text{kinetic}}$ are
+generally distinct values; splitting them escapes an otherwise impossible
+single-$P$ tradeoff (high $P$ holds gravity well but feels stiff in motion;
+low $P$ is light to move but cannot hold). This is structurally the same
+escape that Coulomb friction makes with two coefficients ($\mu_s$ for stiction,
+$\mu_k$ for sliding), just mapped onto position-loop gain with the binary PUSH
+state replacing the velocity-sign gate.
+
+\subsection{User-Effort Detection}
+\label{sec:perjoint-detection}
+
+Detecting ``is the user pushing the leader right now?'' is the system's hardest
+design problem, because it gates everything downstream. We considered three
+candidate signals:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Velocity} (textbook Karnopp~\cite{karnopp}). Fails on
+  gravity-loaded joints: gravity-induced motion produces an identical velocity
+  signature to user motion. Once the arm starts moving, the gate stays open
+  forever.
+  \item \textbf{Position error from goal.} Confused by gravity-induced drift
+  when the motor is at low $P$; cannot distinguish ``user pushing'' from ``motor
+  cannot hold against gravity.''
+  \item \textbf{Leader's motor current.} When the leader is in idle (holding
+  position), the motor draws only the small current needed to fight gravity
+  ($\sim$1--3 LSB on our hardware). Any user push spikes the current
+  immediately because the position controller resists.
+\end{enumerate}
+
+\noindent We chose option (3), with two refinements:
+
+\paragraph{Two thresholds instead of one (Schmitt-trigger hysteresis).} In
+practice, the leader's current isn't perfectly steady during a sustained push;
+it bounces by several LSB around its average. With a single threshold, the
+PUSH detector would chatter on and off many times per second whenever the
+average happens to sit near that threshold, and the operator would feel jerky
+motion as $P$ rapidly switched between regimes. The standard fix---the same
+idea behind any thermostat's dead-zone---is to use \emph{two} thresholds: one
+to enter the state, a lower one to leave it. We activate PUSH when the leader's
+current crosses the user-set threshold $\tau$ (e.g., 50 LSB), and only release
+when it drops below $\tau \cdot f$ where $f \in [0,1]$ is a configurable
+release factor (default 0.4). This creates a sticky dead zone---between 20
+and 50 LSB with the defaults---where the previous PUSH state is held.
+
+\paragraph{Velocity as a second, independent signal.} Hysteresis alone is not
+enough, because it addresses a different failure mode. Hysteresis handles the
+case where the current signal \emph{fluctuates} near the threshold (noise
+oscillates by a few LSB); the two-threshold dead zone keeps PUSH locked
+through the fluctuation. But our system has a separate failure mode in which
+the current signal \emph{collapses entirely}: once PUSH activates and $P$
+drops to $P_{\text{kinetic}}$, the motor barely fights the user, and the
+position-error-driven current falls from $\sim$50 LSB at breakaway to $\sim$0--3
+LSB during steady slow motion. No release threshold can rescue this---you
+can't set release below the gravity-hold noise floor of $\sim$3 LSB without
+also failing to detect actual release. The only fix is to bring in a
+\emph{different signal} as a backup once PUSH is already on. We use joint
+velocity: once PUSH is active, $|v| > v_{\text{maintain}}$ (e.g., 8\,deg/s)
+also holds the gate open, regardless of how low the current goes. Critically,
+velocity is only allowed to \emph{maintain}---never to \emph{initiate}---PUSH,
+preserving the gravity-vs-user discrimination from the initial entry decision
+(Section~\ref{sec:perjoint-detection}). The user feels the result as smooth
+slow motion instead of stick-slip oscillation between $P_{\text{kinetic}}$
+and $P_{\text{static}}$.
+
+\paragraph{Passive joints opt out of detection entirely.}
+\label{sec:passive}
+A subset of joints have no gravity load and don't benefit from motion assist:
+on the SO-101 these are \texttt{shoulder\_pan} (vertical axis, zero gravity
+moment), \texttt{wrist\_flex}, \texttt{wrist\_roll}, and the gripper. For
+these we set $P_{\text{idle}} = P_{\text{kinetic}} = 0$ and $D = 0$. However,
+this alone is not enough: the STS3215 with $P{=}D{=}0$ but \verb|Torque_Enable|
+$= 1$ still produces electromagnetic damping (Section~\ref{sec:background}).
+To make passive joints feel \emph{truly} free, we additionally toggle
+\verb|Torque_Enable| off when $\alpha$ is below the cutoff, re-energizing the
+H-bridge only when the haptic spring needs to engage (with \verb|Goal_Position|
+pre-staged at the leader's current position to avoid snap). The result is a
+fourth implicit regime---\emph{disengaged}---that applies only to passive
+joints. With \verb|Torque_Enable| $= 0$ the motor draws no current, so these
+joints also can't participate in the unified PUSH gate.
+
+\paragraph{Unified gating across joints.} Detection runs per joint, but the
+regime selection couples them: if \emph{any} joint's PUSH is on, all joints
+operate in the kinetic regime that tick. The motivation comes from the
+kinematic chain. When the operator pushes the end-effector, multiple joints
+must rotate simultaneously, but they cross their individual current thresholds
+at different times---typically the joint with the largest position error
+triggers first, and the rest lag by tens of milliseconds. With strictly
+per-joint regime selection, those lagging joints remain in $P_{\text{idle}}$
+and resist motion, producing a transiently jerky feel during whole-arm
+manipulation. Unifying the gate (logical OR across joint PUSH states) eliminates
+the lag: any joint detecting user effort releases the entire arm to kinetic
+mode for that tick. Per-joint hysteresis state is preserved separately---only
+the regime selection is coupled---so each joint's Schmitt trigger continues to
+operate on its own current signal independently. The cost is that joints not
+being directly pushed drop to their (low) $P_{\text{kinetic}}$ during the
+unified-pushing window and may sag slightly under gravity; in practice the
+windows are short enough that this is unnoticeable.
+
+\subsection{Velocity Lookahead for Active Assist}
+\label{sec:lookahead}
+
+In kinetic regime, the goal position is set $L \cdot dt \cdot v$ ahead of the
+leader's actual position, where $L$ is the lookahead, $v$ is the estimated
+velocity, and $dt$ is the loop period. If the motor reaches its goal each
+tick (true at maximum acceleration), the closed-loop velocity follows
+$v_{t+1} = L \cdot v_t$: $L < 1$ decays naturally, $L = 1$ preserves velocity
+(no drag, no assist), $L > 1$ accelerates the arm forward
+(``anticipatory assist''). Values $L > 1$ are what make the arm feel lighter
+than it physically is; the runaway tendency is bounded by the user's hand,
+mechanical friction, and the PUSH gate releasing on user release (which snaps
+$P$ back to $P_{\text{static}}$ and catches the coast).
+
+\subsection{Per-Joint Configuration}
+\label{sec:perjoint}
+
+All major control parameters are exposed as both global defaults and per-motor
+override dictionaries. Two design considerations make per-joint tuning
+essential.
+
+\paragraph{Reduction-ratio non-uniformity.} On the SO-101 leader, gear
+reductions vary across joints (shoulders highest, wrist-roll direct-drive). The
+same motor torque is amplified by very different amounts at the operator's hand,
+so a single global $P_{\text{kinetic}}$ would either feel right on the elbow
+and wrong on the shoulders, or vice versa.
+
+\paragraph{Gravity-load non-uniformity.} Two joints (\texttt{shoulder\_lift}
+and \texttt{elbow\_flex}) carry the downstream arm against gravity through axes
+roughly horizontal to gravity, and benefit from idle hold and motion assist.
+The other four (\texttt{shoulder\_pan}, \texttt{wrist\_flex},
+\texttt{wrist\_roll}, \texttt{gripper}) either align their rotation axes with
+gravity (zero moment arm, e.g.\ \texttt{shoulder\_pan}'s vertical axis) or
+carry negligible mass; idle hold on those joints serves no purpose and
+introduces resistance that hurts free-motion feel. For these we use
+$P_{\text{idle}} = P_{\text{kinetic}} = D = 0$. This naturally splits the six
+joints into two classes (Table~\ref{tab:final}).
+
+\subsection{Loop Timing and Tuning Support}
+\label{sec:timing}
+
+The control loop runs at 60\,Hz (5 \verb|sync_read|s and 2 \verb|sync_write|s
+per tick across two USB-serial buses, $\sim$13\,ms of bus I/O). The actual
+$dt$ is measured per tick from \verb|time.perf_counter()| (not assumed) so
+velocity and lookahead extrapolation remain correct under jitter. The CLI
+additionally prints a per-tick per-joint status table (live-updated via ANSI
+escape codes) showing follower current, leader current, PUSH state, $\alpha$,
+and effective $P$, which proved indispensable for per-joint threshold tuning
+by direct observation.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Hardware Capability and Tested Configuration}
+
+The \verb|lerobot-diagnose-leader-hold| diagnostic confirmed up front that the
+SO-101 leader holds any pose without measurable drift at firmware-default
+$P=32$; the leader's light arm and low gravity moment make hardware sag a
+non-issue once torque is on. Any sag observed during bilateral runs is
+therefore algorithmic.
+
+After several rounds of empirical tuning, a working configuration emerged
+that produces noticeable haptic feedback on all six joints, smooth assisted
+free motion on the two gravity-loaded ``active'' joints, and effortless free
+motion on the four ``passive'' joints. The per-joint values:
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Joint} & $P_{\text{static}}$ & $P_{\text{idle}}$ & $P_{\text{kinetic}}$ & $L$ & $\tau_{\text{effort}}$ & $v_{\text{maintain}}$ \\
+\midrule
+\multicolumn{7}{l}{\emph{Active (gravity-loaded; idle hold, motion assist, haptic wall):}} \\
+shoulder\_lift & 48 & 48 & 24 & 2.5 & 15 & 8.0 \\
+elbow\_flex & 48 & 48 & 32 & 2.0 & 50 & 10.0 \\
+\midrule
+\multicolumn{7}{l}{\emph{Passive haptic-only (no gravity load; free until follower stall):}} \\
+shoulder\_pan & 48 & 0 & 0 & --- & --- & --- \\
+wrist\_flex & 48 & 0 & 0 & --- & --- & --- \\
+wrist\_roll & 48 & 0 & 0 & --- & --- & --- \\
+gripper & 48 & 0 & 0 & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\caption{Final tuned configuration. Two distinct joint classes emerged: two
+gravity-loaded ``active'' joints (shoulder lift and elbow) that require idle
+hold and benefit from motion assist, and four near-zero-gravity ``passive''
+joints that are kept fully disengaged ($P = 0$, $D = 0$) and only actuate when
+the haptic spring engages. Passive joints have no idle hold, no motion assist,
+and no PUSH detection participation; their behavior is entirely $\alpha$-driven.
+Note that \texttt{shoulder\_pan} qualifies as passive because its axis is
+vertical---gravity exerts zero moment about that axis---so despite its high
+rotational inertia, the motor doesn't need to hold against any sustained
+force.}
+\label{tab:final}
+\end{table}
+
+\subsection{Qualitative Behavior}
+
+With this configuration, the active joints feel noticeably assisted in free
+motion (smooth at slow speeds, with a slight ``arm wants to go'' feel during
+faster motions) and hold their pose firmly when released; the passive joints
+behave identically to a torque-disabled servo until contact engages the haptic
+spring. Haptic engagement is most obvious on the gripper: as the follower
+closes on an object, the operator feels the trigger smoothly resist closing
+further. The same effect appears on body joints when the follower's
+end-effector encounters a fixture.
+
+\section{Discussion}
+\label{sec:discussion}
+
+The most important design decision was using different $P$ values for different
+situations---one when the user is pushing the arm, one when they are not, one
+when the haptic spring is engaged---to escape an otherwise impossible
+single-gain tradeoff (high $P$ holds gravity well but feels stiff to move;
+low $P$ feels free but cannot hold). The second was choosing the leader's
+motor current rather than its velocity as the signal for detecting user effort:
+gravity provides a persistent velocity source on weight-bearing joints, so
+velocity-based detection cannot tell a falling arm from one being moved by
+the operator, while current rises specifically when the position controller
+is fighting an external force. The per-joint configuration layer was also
+unavoidable; the SO-101's gear reductions vary across joints, and the natural
+2-active / 4-passive split falls out of a physical criterion (does this joint
+carry mass against gravity?) once we allow per-joint tuning.
+
+Two iterations failed and informed the final shape. Aggressive motor assist
+on gravity-loaded joints amplified gravity-driven motion when the user
+released the arm; the elbow now uses a more conservative setting. Pure
+velocity-gated detection combined with strong motor assist has no
+self-terminating behavior on the gripper, which can briefly coast after
+release.
+
+Three hardware limits cannot be addressed in software: the STS3215 has no
+torque control mode (so the haptic wall is fundamentally a position-loop
+spring rather than a true force renderer), the current sensor has no
+calibrated physical units (so tuning is by feel rather than physics), and
+mixed gear reductions force per-joint configuration. Our design borrows the
+\verb|send_feedback| loop pattern from unmerged community PR~\#1416 and the
+current-as-stall-signal insight from PR~\#1314; the continuous $\alpha$-blended
+goal, three-regime $P$ decoupling, and dynamic torque toggling for passive
+joints are new here. Future work includes gravity feedforward via inverse
+dynamics (URDF-based, as in PR~\#2352) for heavier arms, an auto-tune
+calibration phase to remove most of the manual per-joint setup, and
+integration with \verb|lerobot-record| to capture haptic information during
+demonstration collection.
+
+\section{Conclusion}
+
+We have built a working bilateral teleoperation system for the SO-101 arm that
+operates within the constraints of its low-cost STS3215 servos. The
+contribution is not in algorithmic novelty (multi-coefficient position-loop
+control, Schmitt-trigger hysteresis, velocity feedforward, and
+position-coupled haptic walls are all individually classical) but in their
+combination and adaptation: the choice of leader
+current rather than velocity as the user-effort signal, the three-regime $P$
+modulation in place of a single gain, and the velocity-maintenance backup
+signal that resolves stick-slip during slow motion. The system is implemented
+incrementally on top of the LeRobot codebase as a single new CLI and a
+modified teleoperator subclass; all configuration is exposed per-joint;
+diagnostic tooling is provided. The result is the most useful subset of
+bilateral functionality achievable on this hardware.
+
+\begin{thebibliography}{9}
+
+\bibitem{lerobot}
+HuggingFace,
+\emph{LeRobot: State-of-the-art Machine Learning for Real-World Robotics in PyTorch},
+\url{https://github.com/huggingface/lerobot}, accessed May 2026.
+
+\bibitem{karnopp}
+D.~Karnopp,
+``Computer simulation of stick-slip friction in mechanical dynamic systems,''
+\emph{Journal of Dynamic Systems, Measurement, and Control}, vol.\ 107, no.\ 1, pp.\ 100--103, 1985.
+
+\bibitem{biact}
+T.~Buamanee, M.~Kobayashi, Y.~Uranishi, H.~Takemura,
+``Bi-ACT: Bilateral Control-Based Imitation Learning via Action Chunking with Transformer,''
+arXiv:2401.17698, 2024.
+
+\bibitem{bilat}
+M.~Kobayashi, T.~Buamanee, Y.~Uranishi,
+``Bi-LAT: Bilateral Control-Based Imitation Learning via Natural Language and Action Chunking,''
+arXiv:2504.01301, 2025.
+
+\bibitem{sts3215}
+Waveshare, \emph{ST3215 Servo Wiki},
+\url{https://www.waveshare.com/wiki/ST3215_Servo}, accessed May 2026.
+
+\bibitem{pr1314}
+LeRobot Hackathon Team L.A.E.L.E,
+``Force Feedback on Feetech STS3215 (PR \#1314),''
+HuggingFace LeRobot repository, 2025.
+
+\bibitem{pr1416}
+adjointrobotics,
+``Teleoperation force feedback support (PR \#1416),''
+HuggingFace LeRobot repository, 2025.
+
+\bibitem{pr1511}
+``Force/Torque Control for SO100/SO101 (PR \#1511),''
+HuggingFace LeRobot repository, 2025.
+
+\bibitem{pr2352}
+``Gravity compensation for openarms (PR \#2352),''
+HuggingFace LeRobot repository, merged 2025.
+
+\end{thebibliography}
+
+\end{document}

@@ -221,6 +221,15 @@ class SOFollower(Robot):
         return {f"{motor}.pos": val for motor, val in goal_pos.items()}
 
     @check_if_not_connected
+    def get_present_currents(self) -> dict[str, int]:
+        """Return raw signed Present_Current per motor (1 LSB ≈ 6.5 mA on STS3215).
+
+        Kept off the main observation to preserve dataset/recording schemas;
+        bilateral teleop reads it as a side channel.
+        """
+        return self.bus.sync_read("Present_Current")
+
+    @check_if_not_connected
     def disconnect(self):
         self.bus.disconnect(self.config.disable_torque_on_disconnect)
         for cam in self.cameras.values():

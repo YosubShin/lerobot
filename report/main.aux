@@ -1,0 +1,58 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{lerobot}
+\citation{biact}
+\citation{bilat}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Project Topic}{1}{section.1}\protected@file@percent }
+\newlabel{sec:topic}{{1}{1}{Project Topic}{section.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.1}Motivation}{1}{subsection.1.1}\protected@file@percent }
+\citation{sts3215}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background}{2}{section.2}\protected@file@percent }
+\newlabel{sec:background}{{2}{2}{Background}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Hardware Constraints}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Implementation}{2}{section.3}\protected@file@percent }
+\newlabel{sec:impl}{{3}{2}{Implementation}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Code Structure}{2}{subsection.3.1}\protected@file@percent }
+\citation{karnopp}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Control Architecture}{3}{subsection.3.2}\protected@file@percent }
+\newlabel{sec:arch}{{3.2}{3}{Control Architecture}{subsection.3.2}{}}
+\newlabel{eq:regime}{{1}{3}{Control Architecture}{equation.3.1}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Per-regime control outputs. $L$ is the lookahead, $v$ is the estimated leader-joint velocity, $dt$ is the measured loop period.}}{3}{table.caption.1}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{tab:regimes}{{1}{3}{Per-regime control outputs. $L$ is the lookahead, $v$ is the estimated leader-joint velocity, $dt$ is the measured loop period}{table.caption.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}User-Effort Detection}{3}{subsection.3.3}\protected@file@percent }
+\newlabel{sec:perjoint-detection}{{3.3}{3}{User-Effort Detection}{subsection.3.3}{}}
+\@writefile{toc}{\contentsline {paragraph}{Two thresholds instead of one (Schmitt-trigger hysteresis).}{4}{section*.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Velocity as a second, independent signal.}{4}{section*.3}\protected@file@percent }
+\newlabel{sec:passive}{{3.3}{4}{Passive joints opt out of detection entirely}{section*.4}{}}
+\@writefile{toc}{\contentsline {paragraph}{Passive joints opt out of detection entirely.}{4}{section*.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Unified gating across joints.}{4}{section*.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Velocity Lookahead for Active Assist}{5}{subsection.3.4}\protected@file@percent }
+\newlabel{sec:lookahead}{{3.4}{5}{Velocity Lookahead for Active Assist}{subsection.3.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.5}Per-Joint Configuration}{5}{subsection.3.5}\protected@file@percent }
+\newlabel{sec:perjoint}{{3.5}{5}{Per-Joint Configuration}{subsection.3.5}{}}
+\@writefile{toc}{\contentsline {paragraph}{Reduction-ratio non-uniformity.}{5}{section*.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Gravity-load non-uniformity.}{5}{section*.7}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.6}Loop Timing and Tuning Support}{5}{subsection.3.6}\protected@file@percent }
+\newlabel{sec:timing}{{3.6}{5}{Loop Timing and Tuning Support}{subsection.3.6}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {4}Results}{5}{section.4}\protected@file@percent }
+\newlabel{sec:results}{{4}{5}{Results}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Hardware Capability and Tested Configuration}{5}{subsection.4.1}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Final tuned configuration. Two distinct joint classes emerged: two gravity-loaded ``active'' joints (shoulder lift and elbow) that require idle hold and benefit from motion assist, and four near-zero-gravity ``passive'' joints that are kept fully disengaged ($P = 0$, $D = 0$) and only actuate when the haptic spring engages. Passive joints have no idle hold, no motion assist, and no PUSH detection participation; their behavior is entirely $\alpha $-driven. Note that \texttt  {shoulder\_pan} qualifies as passive because its axis is vertical---gravity exerts zero moment about that axis---so despite its high rotational inertia, the motor doesn't need to hold against any sustained force.}}{6}{table.caption.8}\protected@file@percent }
+\newlabel{tab:final}{{2}{6}{Final tuned configuration. Two distinct joint classes emerged: two gravity-loaded ``active'' joints (shoulder lift and elbow) that require idle hold and benefit from motion assist, and four near-zero-gravity ``passive'' joints that are kept fully disengaged ($P = 0$, $D = 0$) and only actuate when the haptic spring engages. Passive joints have no idle hold, no motion assist, and no PUSH detection participation; their behavior is entirely $\alpha $-driven. Note that \texttt {shoulder\_pan} qualifies as passive because its axis is vertical---gravity exerts zero moment about that axis---so despite its high rotational inertia, the motor doesn't need to hold against any sustained force}{table.caption.8}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Qualitative Behavior}{6}{subsection.4.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5}Discussion}{6}{section.5}\protected@file@percent }
+\newlabel{sec:discussion}{{5}{6}{Discussion}{section.5}{}}
+\bibcite{lerobot}{1}
+\bibcite{karnopp}{2}
+\bibcite{biact}{3}
+\bibcite{bilat}{4}
+\bibcite{sts3215}{5}
+\bibcite{pr1314}{6}
+\bibcite{pr1416}{7}
+\bibcite{pr1511}{8}
+\bibcite{pr2352}{9}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Conclusion}{7}{section.6}\protected@file@percent }
+\gdef \@abspage@last{8}
