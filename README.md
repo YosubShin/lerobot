@@ -1,3 +1,12 @@
+
+
+
+https://github.com/user-attachments/assets/2ecc8d91-2ecb-4091-9bac-1e840f3fd696
+
+
+
+
+
 <p align="center">
   <img alt="LeRobot, Hugging Face Robotics Library" src="./media/readme/lerobot-logo-thumbnail.png" width="100%">
 </p>
